@@ -1,0 +1,116 @@
+package your.client.name.features.combat.rotations;
+
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+
+public final class TargetPointEvaluator {
+    private static Vec3d lastLookPos;
+    private static Vec3d lookVelocity;
+    private static int cachedTargetEntityId;
+
+    static {
+        cachedTargetEntityId = -1;
+        lastLookPos = Vec3d.ZERO;
+        lookVelocity = Vec3d.ZERO;
+    }
+
+    public static Vec3d findClosestTargetPoint(Entity entity, double maxRange) {
+        Vec3d centerDelta = entity.getBoundingBox().getCenter().subtract(entity.getPos());
+        Vec3d optimalPoint = TargetPointEvaluator.scanValidPoints(entity, maxRange, centerDelta);
+        return optimalPoint == null ? entity.getBoundingBox().getCenter() : optimalPoint;
+    }
+
+    // Изменено: убран native и @Compile, чтобы код компилировался без сторонней защиты
+    public static Vec3d calculateNativePoints(Entity targetEntity, double distanceVal) {
+        return findClosestTargetPoint(targetEntity, distanceVal);
+    }
+
+    private static Vec3d scanValidPoints(Entity target, double range, Vec3d biasOffset) {
+        double sizeX = target.getBoundingBox().getLengthX();
+        double sizeY = target.getBoundingBox().getLengthY();
+        double sizeZ = target.getBoundingBox().getLengthZ();
+        
+        double paddingX = Math.max(0.03, (sizeX - 0.1) / 2.0);
+        double paddingZ = Math.max(0.03, (sizeZ - 0.1) / 2.0);
+        
+        double[] gridX = new double[]{-paddingX, -paddingX * 0.5, 0.0, paddingX * 0.5, paddingX};
+        double[] gridY = new double[]{sizeY * 0.32, sizeY * 0.42, sizeY * 0.52, sizeY * 0.62, sizeY * 0.72};
+        double[] gridZ = new double[]{-paddingZ, -paddingZ * 0.5, 0.0, paddingZ * 0.5, paddingZ};
+        
+        Vec3d centerPointOffset = new Vec3d(0.0, sizeY * 0.52, 0.0);
+        Vec3d selectedPoint = null;
+        double lowestWeight = Double.POSITIVE_INFINITY;
+        
+        Vec3d baseTargetPos = target.getPos().add(biasOffset);
+        if (TargetPointEvaluator.isVisible(target, range, baseTargetPos)) {
+            selectedPoint = baseTargetPos;
+            lowestWeight = biasOffset.squaredDistanceTo(centerPointOffset) * 0.2;
+        }
+        
+        for (double cx : gridX) {
+            for (double cy : gridY) {
+                for (double cz : gridZ) {
+                    Vec3d currentOffset = new Vec3d(cx, cy, cz);
+                    Vec3d checkPos = target.getPos().add(currentOffset);
+                    
+                    if (!TargetPointEvaluator.isVisible(target, range, checkPos)) {
+                        continue;
+                    }
+                    
+                    double currentWeight = currentOffset.squaredDistanceTo(biasOffset) * 0.58 
+                                         + currentOffset.squaredDistanceTo(centerPointOffset) * 0.42;
+                                         
+                    if (currentWeight < lowestWeight) {
+                        lowestWeight = currentWeight;
+                        selectedPoint = checkPos;
+                    }
+                }
+            }
+        }
+        return selectedPoint;
+    }
+
+    private static boolean isVisible(Entity target, double range, Vec3d pos) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.player == null || mc.world == null) {
+            return false;
+        }
+
+        Vec3d clientEyePos = mc.player.getEyePos();
+        if (clientEyePos.squaredDistanceTo(pos) > range * range) {
+            return false;
+        }
+        
+        RaycastContext rayCtx = new RaycastContext(
+            clientEyePos, 
+            pos, 
+            RaycastContext.class_3960.COLLIDER, 
+            RaycastContext.class_242.NONE, 
+            mc.player
+        );
+        
+        BlockHitResult blockResult = mc.world.raycast(rayCtx);
+        if (blockResult.getType() == HitResult.class_240.BLOCK) {
+            return false;
+        }
+        
+        // Замена RaytracingUtil: считаем вектор направления и проверяем пересечение с хитбоксом цели штатными средствами MC
+        Vec3d direction = pos.subtract(clientEyePos).normalize();
+        Vec3d endPos = clientEyePos.add(direction.multiply(range));
+        
+        return target.getBoundingBox().raycast(clientEyePos, endPos).isPresent();
+    }
+
+    private static Vec3d limitVector(Vec3d vector, double maxEdgeX, double maxEdgeZ, double bottomY, double topY) {
+        return new Vec3d(
+            Math.max(-maxEdgeX, Math.min(maxEdgeX, vector.x)), 
+            Math.max(bottomY, Math.min(topY, vector.y)), 
+            Math.max(-maxEdgeZ, Math.min(maxEdgeZ, vector.z))
+        );
+    }
+}
+
